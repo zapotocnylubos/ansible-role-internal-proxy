@@ -6,6 +6,11 @@ services:
   proxy:
     image: traefik:{{ internal_proxy_version }}
     restart: unless-stopped
+    user: "{{ _internal_proxy_uid }}:{{ _internal_proxy_uid }}"
+    # Traefik reads its own settings only at start: a change of them changes this label, and Compose recreates it,
+    # also on the run after one that failed. Its routes it watches.
+    labels:
+      config_hash: "{{ _internal_proxy_static_yaml | hash('sha256') }}"
     cap_drop:
       - ALL
     security_opt:
@@ -18,14 +23,16 @@ services:
       {{ network.name }}: {}
 {% endfor %}
     ports:
+{% if _internal_proxy_https_published %}
       - {{ (internal_proxy_bind_address ~ ':') if internal_proxy_bind_address else '' }}{{ internal_proxy_https_port }}:{{ _internal_proxy_ports.websecure }}
-{% if internal_proxy_http_port | string | length > 0 %}
+{% endif %}
+{% if _internal_proxy_http_published %}
       - {{ (internal_proxy_bind_address ~ ':') if internal_proxy_bind_address else '' }}{{ internal_proxy_http_port }}:{{ _internal_proxy_ports.web }}
 {% endif %}
       - 127.0.0.1:{{ _internal_proxy_metrics_port }}:{{ _internal_proxy_ports.metrics }}
     volumes:
       - ./config:/etc/traefik:ro
-      - data:/data
+      - ./data:/data
 {% for volume in internal_proxy_volumes %}
       - {{ volume }}:ro
 {% endfor %}
@@ -59,9 +66,6 @@ services:
       options:
         max-size: 10m
         max-file: "3"
-
-volumes:
-  data:
 
 networks:
   default:

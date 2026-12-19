@@ -1,10 +1,21 @@
 ---
 _internal_proxy_project: internal-proxy
 _internal_proxy_dir: /srv/internal-proxy
+# Where the certificates were before 1.1.
+_internal_proxy_old_volume: internal-proxy_data
 _internal_proxy_label_pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
 _internal_proxy_domain_pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$'
 _internal_proxy_backend_pattern: '^https?://[A-Za-z0-9._-]+(:[0-9]{1,5})?(/[^\s]*)?$'
 _internal_proxy_secret_pattern: '^[A-Za-z0-9_]+$'
+_internal_proxy_volume_pattern: '^/[^:\s]+:/[^:\s]+$'
+
+# Traefik runs as nobody: it needs no privilege, listening on unprivileged ports inside. Its data directory is that
+# user's.
+_internal_proxy_uid: 65534
+
+# An empty port publishes nothing.
+_internal_proxy_https_published: "{{ internal_proxy_https_port not in ['', none] }}"
+_internal_proxy_http_published: "{{ internal_proxy_http_port not in ['', none] }}"
 
 # Inside the container: unprivileged ports, published as internal_proxy_https_port and _http_port.
 _internal_proxy_ports:
@@ -49,8 +60,9 @@ _internal_proxy_static: >-
       {'web': {
         'address': ':' ~ _internal_proxy_ports.web,
         'http': _internal_proxy_entry_http | combine({'redirections': {'entryPoint': {
-          'to': ':' ~ internal_proxy_https_port, 'scheme': 'https', 'permanent': true}}})
-      }} if internal_proxy_http_port | string | length > 0 else {}
+          'to': ':' ~ (internal_proxy_https_port if _internal_proxy_https_published else 443),
+          'scheme': 'https', 'permanent': true}}})
+      }} if _internal_proxy_http_published else {}
     ),
     'providers': {'file': {'directory': '/etc/traefik/dynamic', 'watch': true}},
     'certificatesResolvers': {'acme': {'acme': {
@@ -62,6 +74,7 @@ _internal_proxy_static: >-
         | combine({} if internal_proxy_acme_propagation_check | bool else {'propagation': {'disableChecks': true}})
     }}}
   } }}
+_internal_proxy_static_yaml: "{{ _internal_proxy_static | to_nice_yaml(indent=2, sort_keys=true) }}"
 
 # The routes: watched by Traefik, so a change applies without a restart.
 _internal_proxy_dynamic: >-

@@ -41,7 +41,7 @@ networks of the stacks behind it and reaches them there by name, so they publish
 roles:
   - name: zapotocnylubos.internal_proxy
     src: git+https://github.com/zapotocnylubos/ansible-role-internal-proxy.git
-    version: v1.0.0
+    version: v1.1.0
   - name: zapotocnylubos.compose_app
     src: git+https://github.com/zapotocnylubos/ansible-role-compose-app.git
     version: v1.0.0
@@ -60,7 +60,7 @@ with the certificate through Cloudflare:
 internal_proxy_domain: internal.example.com
 internal_proxy_routes:
   - name: monitoring
-    backend: http://grafana:3000
+    backend: http://monitoring-grafana-1:3000   # the container grafana of the stack monitoring
 internal_proxy_networks:
   - name: monitoring
 internal_proxy_acme_email: admin@example.com
@@ -91,7 +91,7 @@ The Cloudflare token needs **Zone → DNS → Edit** on the domain's zone, and n
 | `internal_proxy_routes`                | `[]`           | Each: `name`, one label under the domain; `backend`, an `http://` or `https://` URL; `insecure` to accept a backend's self-signed certificate. |
 | `internal_proxy_networks`              | `[]`           | The backends' Docker networks, each a `name`.                         |
 | `internal_proxy_bind_address`          | `""`           | The address the ports are published on; empty for every address.      |
-| `internal_proxy_https_port`            | `443`          | The host port for HTTPS.                                              |
+| `internal_proxy_https_port`            | `443`          | The host port for HTTPS; empty for none.                              |
 | `internal_proxy_http_port`             | `80`           | The host port that redirects to HTTPS; empty for none.                |
 | `internal_proxy_acme_email`            | required       | The address Let's Encrypt knows the account by.                       |
 | `internal_proxy_acme_dns_provider`     | required       | Traefik's DNS provider, such as `cloudflare`.                         |
@@ -100,10 +100,15 @@ The Cloudflare token needs **Zone → DNS → Edit** on the domain's zone, and n
 | `internal_proxy_acme_resolvers`        | `[]`           | DNS servers, `host:port`, asked whether the challenge's record is visible. |
 | `internal_proxy_acme_propagation_check`| `true`         | Wait until the record is on the zone's own servers. Off only for a test DNS server. |
 | `internal_proxy_acme_ca_server`        | Let's Encrypt  | The ACME directory, such as Let's Encrypt's staging one while trying things out. |
-| `internal_proxy_volumes`               | `[]`           | More read-only mounts, `host_path:container_path`.                    |
+| `internal_proxy_volumes`               | `[]`           | More read-only mounts, `/host/path:/container/path`.                  |
 | `internal_proxy_version`               | pinned         | Traefik's exact version.                                              |
+| `internal_proxy_memory_limit`          | `256m`         | The proxy's memory limit.                                             |
 
-The stack is `internal-proxy` in `/srv/internal-proxy`, its service `proxy`, its network `internal-proxy`.
+The stack is `internal-proxy` in `/srv/internal-proxy`, its service `proxy`, its network `internal-proxy`. Inside, it
+listens for HTTPS on 8443.
+
+**Name backends by their container**, `<stack>-<service>-1`, or another name unique across the networks the proxy
+joins: a service name such as `app` that two stacks both use resolves to either of them.
 
 ## Recipes
 
@@ -136,6 +141,22 @@ headscale_config_overrides:
 
 Public DNS records pointing at the VPN address work too, but tell everyone the names.
 
+**Share 443 with other services** through
+[`zapotocnylubos.sni_router`](https://github.com/zapotocnylubos/ansible-role-sni-router), which passes the names on
+without decrypting them. The proxy then publishes nothing and answers wherever the router does, so do this only where
+the router is reachable by those who may use these services.
+
+```yaml
+internal_proxy_https_port: ""
+internal_proxy_http_port: ""
+sni_router_routes:
+  - names:
+      - "*.internal.example.com"
+    backend: internal-proxy-proxy-1:8443
+sni_router_networks:
+  - name: internal-proxy
+```
+
 **Try it on Let's Encrypt's staging CA** first, whose limits are far higher; its certificates are not trusted by
 browsers:
 
@@ -151,15 +172,19 @@ also alerts before the certificate expires.
 
 - **The certificate is issued on the first route.** With no routes there is nothing to serve and nothing is asked for.
   A new name under the domain is covered by the certificate already there.
-- **Let's Encrypt's limits** allow five certificates for the same names a week. The certificate lives in the stack's
-  volume `data`, which survives redeploys; the role dumps it before each change, to
+- **Let's Encrypt's limits** allow five certificates for the same names a week. The certificate lives in
+  `/srv/internal-proxy/data`, which survives redeploys; the role dumps it before each change, to
   `/var/backups/compose-app/internal-proxy/`.
 - **One host, one proxy.** Each host serves its own services; another host's are reached through its own proxy, so no
   traffic crosses the VPN twice.
 - **The proxy ties the stacks together.** A network with the proxy on it cannot be removed: remove it from
   `internal_proxy_networks` and apply first.
 - **Configuration** is in `/srv/internal-proxy/config`: `traefik.yml`, read at start, and `dynamic/routes.yml`,
-  watched.
+  watched. A change of `traefik.yml` recreates the proxy, also on the run after one that failed.
+- **Traefik runs as `nobody`** (65534), with no capabilities; its data directory is that user's. Files mounted
+  through `internal_proxy_volumes` must be readable by it, and a script a DNS provider runs executable.
+- **Upgrading from 1.0** moves the certificates from the volume `internal-proxy_data` to the data directory and
+  removes the volume, so nothing is issued again. The proxy is recreated once.
 
 ## Development
 
@@ -177,8 +202,11 @@ The tests cover:
 - the wildcard certificate by DNS-01, trusted through Pebble's root, and only the wildcard in it;
 - a route by name, with its Host and the scheme passed on, and a backend with a self-signed certificate;
 - the redirect from HTTP, unknown names, and encoded characters refused;
-- a route added without a restart, and removed again;
-- a name that is not one label, a missing DNS provider and a network that does not exist, refused;
+- a route added without a restart, and removed again; a change of Traefik's own settings, or of a secret, recreating
+  it;
+- the certificates carried over from 1.0's volume, which is then removed;
+- Traefik as `nobody`, and both ports left unpublished;
+- a name that is not one label, a bad volume, a missing DNS provider and a network that does not exist, refused;
 - the metrics, idempotence, and check mode.
 
 ## License

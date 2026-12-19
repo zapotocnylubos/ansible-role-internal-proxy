@@ -17,6 +17,7 @@ internal_proxy_networks: []
 
 # The address the ports are published on; empty: every address. Keep them to a VPN with the host's firewall.
 internal_proxy_bind_address: ""
+# Empty publishes nothing, for a proxy reached only over a Docker network, on 8443 inside.
 internal_proxy_https_port: 443
 # Plain HTTP only redirects to HTTPS; empty publishes nothing for it.
 internal_proxy_http_port: 80
@@ -39,7 +40,7 @@ internal_proxy_acme_propagation_check: true
 #     CF_DNS_API_TOKEN_FILE: /run/secrets/cf_token
 internal_proxy_secrets: {}
 internal_proxy_environment: {}
-# More read-only mounts, host_path:container_path, such as a private CA for internal_proxy_acme_ca_server.
+# More read-only mounts, /host/path:/container/path, such as a private CA for internal_proxy_acme_ca_server.
 internal_proxy_volumes: []
 
 internal_proxy_version: 3.7.21

@@ -128,6 +128,113 @@
           - verify_started_again.stdout == verify_started.stdout
         quiet: true
 
+    - name: Read how the proxy runs, and its certificates' file
+      ansible.builtin.command: docker inspect --format '{{ '{{' }}.Config.User{{ '}}' }}' internal-proxy-proxy-1
+      register: verify_user
+      changed_when: false
+
+    - name: Read the certificates' file
+      ansible.builtin.stat:
+        path: /srv/internal-proxy/data/acme.json
+      register: verify_acme
+
+    - name: Traefik runs as nobody, which alone reads the certificates
+      ansible.builtin.assert:
+        that:
+          - verify_user.stdout == '65534:65534'
+          - verify_acme.stat.exists
+          - verify_acme.stat.uid == 65534
+          - verify_acme.stat.mode == '0600'
+          - verify_acme.stat.size > 0
+        quiet: true
+
+    # Read only at start: the hash of Traefik's settings in the compose file recreates it.
+    - name: Change Traefik's own settings
+      ansible.builtin.include_role:
+        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+      vars:
+        internal_proxy_acme_email: other@example.com
+
+    - name: Read the settings in force, and when the proxy started
+      ansible.builtin.command: >-
+        docker exec internal-proxy-proxy-1 grep -c other@example.com /etc/traefik/traefik.yml
+      register: verify_settings
+      changed_when: false
+
+    - name: Read when the proxy started, after the change
+      ansible.builtin.command: docker inspect --format '{{ '{{' }}.State.StartedAt{{ '}}' }}' internal-proxy-proxy-1
+      register: verify_started_settings
+      changed_when: false
+
+    - name: Recreated with them
+      ansible.builtin.assert:
+        that:
+          - verify_settings.stdout == '1'
+          - verify_started_settings.stdout != verify_started_again.stdout
+        quiet: true
+
+    - name: The certificate kept, served at once
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ verify_curl }} --resolve monitoring.internal.test:443:{{ molecule_proxy_ip }} https://monitoring.internal.test/
+      register: verify_kept
+      until: verify_kept.rc == 0
+      retries: 10
+      delay: 2
+      changed_when: false
+
+    # Reached only over a Docker network, such as through an SNI router.
+    - name: Publish neither port
+      ansible.builtin.include_role:
+        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+      vars:
+        internal_proxy_https_port: ""
+        internal_proxy_http_port: ""
+
+    - name: Read the ports published
+      ansible.builtin.command: docker port internal-proxy-proxy-1
+      register: verify_ports
+      changed_when: false
+
+    - name: Only the metrics, on the loopback
+      ansible.builtin.assert:
+        that:
+          - verify_ports.stdout_lines == ['8082/tcp -> 127.0.0.1:8406']
+        quiet: true
+
+    # The host reaches its containers' addresses on their networks directly.
+    - name: Served on the proxy's network
+      ansible.builtin.shell: |
+        set -eu
+        ip=$(docker inspect --format '{{ '{{' }}(index .NetworkSettings.Networks "internal-proxy").IPAddress{{ '}}' }}' \
+          internal-proxy-proxy-1)
+        curl --silent --show-error --max-time 5 --insecure \
+          --resolve "monitoring.internal.test:8443:$ip" https://monitoring.internal.test:8443/
+      register: verify_network
+      until: "'Host: monitoring.internal.test' in verify_network.stdout"
+      retries: 10
+      delay: 2
+      changed_when: false
+
+    - name: A volume that is not two paths
+      block:
+        - name: Mount a volume that is not two paths
+          ansible.builtin.include_role:
+            name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+          vars:
+            internal_proxy_volumes:
+              - /srv/acme-test:/acme-test:rw
+
+        - name: Not refused
+          ansible.builtin.set_fact:
+            verify_volume_accepted: true
+      rescue:
+        - name: Refused by the checks
+          ansible.builtin.assert:
+            that:
+              - "'each volume is' in ansible_failed_result.msg"
+            quiet: true
+
     - name: A name that is not one label
       block:
         - name: Route a name that is not one label
@@ -189,6 +296,7 @@
       ansible.builtin.assert:
         that:
           - verify_label_accepted is not defined
+          - verify_volume_accepted is not defined
           - verify_provider_accepted is not defined
           - verify_absent_accepted is not defined
         quiet: true
@@ -212,4 +320,76 @@
       until: verify_back.stdout == '404|200|'
       retries: 10
       delay: 2
+      changed_when: false
+
+    # compose_app recreates a stack whose secret changed, such as a rotated DNS token.
+    - name: Give the proxy a secret
+      ansible.builtin.include_role:
+        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+      vars:
+        internal_proxy_secrets:
+          token: first
+
+    - name: Read when the proxy started, with the secret
+      ansible.builtin.command: docker inspect --format '{{ '{{' }}.State.StartedAt{{ '}}' }}' internal-proxy-proxy-1
+      register: verify_started_secret
+      changed_when: false
+
+    - name: Rotate it
+      ansible.builtin.include_role:
+        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+      vars:
+        internal_proxy_secrets:
+          token: second
+
+    - name: Read the secret the proxy has, and when it started
+      ansible.builtin.shell: |
+        docker exec internal-proxy-proxy-1 cat /run/secrets/token; echo
+        docker inspect --format '{{ '{{' }}.State.StartedAt{{ '}}' }}' internal-proxy-proxy-1
+      register: verify_rotated
+      changed_when: false
+
+    - name: Recreated with the new one
+      ansible.builtin.assert:
+        that:
+          - verify_rotated.stdout_lines[0] == 'second'
+          - verify_rotated.stdout_lines[1] != verify_started_secret.stdout
+        quiet: true
+
+    # As 1.0 left them: the certificates in the stack's volume data, none in the data directory.
+    - name: Put the certificates in a volume as 1.0 kept them
+      ansible.builtin.shell: |
+        set -eu
+        docker volume create --label com.docker.compose.project=internal-proxy \
+          --label com.docker.compose.volume=data internal-proxy_data >/dev/null
+        cp /srv/internal-proxy/data/acme.json "$(docker volume inspect --format '{{ '{{' }}.Mountpoint{{ '}}' }}' internal-proxy_data)/"
+        sha256sum < /srv/internal-proxy/data/acme.json
+        rm /srv/internal-proxy/data/acme.json
+      register: verify_old_sum
+      changed_when: true
+
+    - name: Upgrade from it
+      ansible.builtin.include_role:
+        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+
+    - name: Read the certificates carried over, and the volumes left
+      ansible.builtin.shell: |
+        sha256sum < /srv/internal-proxy/data/acme.json
+        stat -c '%u %a' /srv/internal-proxy/data/acme.json
+        docker volume ls --quiet --filter name=internal-proxy_data
+      register: verify_carried
+      changed_when: false
+
+    - name: Carried over, only the proxy's, and the volume gone
+      ansible.builtin.assert:
+        that:
+          - verify_carried.stdout_lines[0] == verify_old_sum.stdout
+          - verify_carried.stdout_lines[1] == '65534 600'
+          - verify_carried.stdout_lines | length == 2
+        quiet: true
+
+    - name: Still served
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ verify_curl }} --resolve monitoring.internal.test:443:{{ molecule_proxy_ip }} https://monitoring.internal.test/
       changed_when: false

@@ -15,10 +15,14 @@
       - internal_proxy_secrets.keys() | reject('match', _internal_proxy_secret_pattern) | list | length == 0
       - internal_proxy_environment is mapping
       - internal_proxy_volumes is not string
+      - internal_proxy_volumes | map('string') | reject('match', _internal_proxy_volume_pattern) | list | length == 0
+      - internal_proxy_https_port in ['', none] or internal_proxy_https_port | string is match('^[0-9]{1,5}$')
+      - internal_proxy_http_port in ['', none] or internal_proxy_http_port | string is match('^[0-9]{1,5}$')
     fail_msg: >-
       internal_proxy_domain is a domain such as internal.example.com; each route has a name, one label under it
       (lowercase letters, digits, dashes), given once, and a backend http:// or https:// URL; the certificates need
-      internal_proxy_acme_email and internal_proxy_acme_dns_provider; secrets are named with letters, digits and _.
+      internal_proxy_acme_email and internal_proxy_acme_dns_provider; secrets are named with letters, digits and _;
+      each volume is /host/path:/container/path, mounted read-only; a port is a number, or empty for none.
     quiet: true
 
 - name: Check the networks
@@ -70,14 +74,68 @@
   loop_control:
     label: "{{ item.path }}"
 
+# The certificates and the ACME account, which only Traefik's user reads.
+- name: Create the proxy's data directory
+  ansible.builtin.file:
+    path: "{{ _internal_proxy_dir }}/data"
+    state: directory
+    owner: "{{ _internal_proxy_uid }}"
+    group: "{{ _internal_proxy_uid }}"
+    mode: "0700"
+
+# Before 1.1 they were in the stack's volume data, and Traefik ran as root. Carried over, so that nothing is issued
+# again against Let's Encrypt's limits: again on each run while the proxy still uses the volume, which it may have
+# renewed them in since a run that failed.
+- name: Look for the certificates
+  ansible.builtin.stat:
+    path: "{{ _internal_proxy_dir }}/data/acme.json"
+  register: internal_proxy_acme_file
+
+- name: Look for the volumes the proxy uses
+  ansible.builtin.command: >-
+    docker inspect --format '{{ '{{' }}range .Mounts{{ '}}' }}{{ '{{' }}.Name{{ '}}' }} {{ '{{' }}end{{ '}}' }}'
+    {{ _internal_proxy_project }}-proxy-1
+  register: internal_proxy_mounts
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Look for the volume of before 1.1
+  ansible.builtin.command: >-
+    docker volume inspect --format '{{ '{{' }}.Mountpoint{{ '}}' }}' {{ _internal_proxy_old_volume }}
+  register: internal_proxy_old_volume_found
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Look for the certificates in it
+  ansible.builtin.stat:
+    path: "{{ internal_proxy_old_volume_found.stdout }}/acme.json"
+  register: internal_proxy_old_acme_file
+  when:
+    - internal_proxy_old_volume_found.rc == 0
+    - not internal_proxy_acme_file.stat.exists or _internal_proxy_old_volume in internal_proxy_mounts.stdout.split()
+
+- name: Carry the certificates over from it
+  ansible.builtin.copy:
+    src: "{{ internal_proxy_old_volume_found.stdout }}/acme.json"
+    dest: "{{ _internal_proxy_dir }}/data/acme.json"
+    remote_src: true
+    owner: "{{ _internal_proxy_uid }}"
+    group: "{{ _internal_proxy_uid }}"
+    mode: "0600"
+  when:
+    - internal_proxy_old_acme_file.stat.exists | default(false)
+    - not ansible_check_mode
+
+# Read at start: a change recreates the proxy, through the hash in the compose file.
 - name: Write Traefik's settings
   ansible.builtin.copy:
-    content: "{{ _internal_proxy_static | to_nice_yaml(indent=2, sort_keys=true) }}"
+    content: "{{ _internal_proxy_static_yaml }}"
     dest: "{{ _internal_proxy_dir }}/config/traefik.yml"
     owner: root
     group: root
     mode: "0644"
-  register: internal_proxy_static_file
 
 # Traefik watches the directory, so a new route is served without a restart.
 - name: Write the routes
@@ -101,8 +159,8 @@
         docker compose --project-name {{ _internal_proxy_project }} exec -T proxy
         sh -c 'cat /data/acme.json 2>/dev/null || true'
       wait_timeout: 120
-      # Traefik reads its own settings only at start; the routes it watches.
-      recreate: "{{ 'always' if internal_proxy_static_file is changed else 'auto' }}"
+      # The compose file carries the hash of Traefik's settings, so Compose itself recreates it when they change;
+      # compose_app recreates it when a secret changes.
   no_log: true
 
 - name: Deploy the proxy
@@ -111,3 +169,22 @@
     tasks_from: deploy
   vars:
     compose_app_stack: "{{ internal_proxy_stack }}"
+
+# Only the stack's own volume, once the certificates are out of it; Docker refuses one a container still uses.
+- name: Remove the volume of before 1.1
+  ansible.builtin.shell: |
+    set -eu
+    old={{ _internal_proxy_old_volume }}
+    ours=$(docker volume ls --quiet --filter "name=^$old\$" \
+      --filter label=com.docker.compose.project={{ _internal_proxy_project }} --filter label=com.docker.compose.volume=data)
+    [ -n "$ours" ] || exit 0
+    mountpoint=$(docker volume inspect --format '{{ '{{' }}.Mountpoint{{ '}}' }}' "$old")
+    [ ! -e "$mountpoint/acme.json" ] || [ -s {{ _internal_proxy_dir }}/data/acme.json ] || exit 0
+    [ -z "$(docker ps --all --quiet --filter volume="$old")" ] || exit 0
+    docker volume rm "$old" >/dev/null
+    echo removed
+  register: internal_proxy_old_volume_removed
+  changed_when: internal_proxy_old_volume_removed.stdout == 'removed'
+  when:
+    - internal_proxy_old_volume_found.rc == 0
+    - not ansible_check_mode

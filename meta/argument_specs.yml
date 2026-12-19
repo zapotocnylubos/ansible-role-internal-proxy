@@ -26,9 +26,9 @@ argument_specs:
         default: ""
         description: The address the ports are published on; empty is every address.
       internal_proxy_https_port:
-        type: int
+        type: raw
         default: 443
-        description: The host port for HTTPS.
+        description: The host port for HTTPS; empty publishes none.
       internal_proxy_http_port:
         type: raw
         default: 80
@@ -66,7 +66,7 @@ argument_specs:
         type: list
         elements: str
         default: []
-        description: More read-only mounts, host_path:container_path.
+        description: More read-only mounts, /host/path:/container/path.
       internal_proxy_version:
         type: str
         default: 3.7.21
