@@ -1,0 +1,77 @@
+---
+argument_specs:
+  main:
+    short_description: Serves a host's internal services over HTTPS by name.
+    description:
+      - Traefik as a Compose stack. It joins the services' Docker networks and serves each as <name>.<domain> over
+        HTTPS, with one wildcard certificate from Let's Encrypt by the DNS-01 challenge, so nothing from the internet
+        has to reach it. Meant for services reached over a VPN.
+    options:
+      internal_proxy_domain:
+        type: str
+        default: ""
+        description: The domain the services are named under; the certificate is *.<domain>.
+      internal_proxy_routes:
+        type: list
+        elements: dict
+        default: []
+        description: Each with a name (one label under the domain), a backend URL and an optional insecure.
+      internal_proxy_networks:
+        type: list
+        elements: dict
+        default: []
+        description: The backends' Docker networks, each a name.
+      internal_proxy_bind_address:
+        type: str
+        default: ""
+        description: The address the ports are published on; empty is every address.
+      internal_proxy_https_port:
+        type: int
+        default: 443
+        description: The host port for HTTPS.
+      internal_proxy_http_port:
+        type: raw
+        default: 80
+        description: The host port for HTTP, which only redirects to HTTPS; empty publishes none.
+      internal_proxy_acme_email:
+        type: str
+        default: ""
+        description: The address Let's Encrypt knows the account by.
+      internal_proxy_acme_ca_server:
+        type: str
+        default: https://acme-v02.api.letsencrypt.org/directory
+        description: The ACME directory.
+      internal_proxy_acme_dns_provider:
+        type: str
+        default: ""
+        description: Traefik's DNS provider for the challenge, such as cloudflare.
+      internal_proxy_acme_resolvers:
+        type: list
+        elements: str
+        default: []
+        description: DNS servers, host:port, asked whether the challenge's record is visible.
+      internal_proxy_acme_propagation_check:
+        type: bool
+        default: true
+        description: Wait until the record is visible on the zone's own servers; off only for a test DNS server.
+      internal_proxy_secrets:
+        type: dict
+        default: {}
+        description: Secrets, each mounted at /run/secrets/<name>. Keep them in Vault.
+      internal_proxy_environment:
+        type: dict
+        default: {}
+        description: The proxy's environment, such as a provider's *_FILE variable.
+      internal_proxy_volumes:
+        type: list
+        elements: str
+        default: []
+        description: More read-only mounts, host_path:container_path.
+      internal_proxy_version:
+        type: str
+        default: 3.7.21
+        description: Traefik's exact version.
+      internal_proxy_memory_limit:
+        type: str
+        default: 256m
+        description: The proxy's memory limit.

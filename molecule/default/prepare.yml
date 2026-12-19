@@ -1,0 +1,72 @@
+---
+- name: Prepare the host
+  hosts: proxy
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Apply the docker role
+      ansible.builtin.include_role:
+        name: zapotocnylubos.docker
+
+    # The backends' stacks, which exist before the proxy.
+    - name: Create the backends' networks
+      ansible.builtin.shell: |
+        set -e
+        for network in monitoring tools; do
+          docker network inspect $network >/dev/null 2>&1 || docker network create $network
+        done
+      changed_when: true
+
+    - name: Create the test's directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - /srv/acme-test
+        - /srv/whoami-tls
+
+    # The DNS challenge through Traefik's exec provider: lego runs the script with present or cleanup, the record's
+    # name and its value, and the script sets or clears it on the DNS test server.
+    - name: Write the challenge's script
+      ansible.builtin.copy:
+        dest: /srv/acme-test/dns01.sh
+        mode: "0755"
+        content: |
+          #!/bin/sh
+          case "$1" in present) path=set-txt ;; cleanup) path=clear-txt ;; *) exit 0 ;; esac
+          wget -q -O /dev/null --header 'Content-Type: application/json' \
+            --post-data "{\"host\":\"$2\",\"value\":\"$3\"}" "http://{{ molecule_dns_ip }}:8055/$path"
+
+    # The CA that signs Pebble's own HTTPS certificate, which the proxy trusts for the ACME API.
+    - name: Copy Pebble's CA to the host
+      delegate_to: localhost
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        docker cp {{ molecule_pebble }}:/test/certs/pebble.minica.pem - | docker cp - {{ container_name }}:/srv/acme-test/
+      args:
+        executable: /bin/bash
+      changed_when: true
+
+    - name: Make a self-signed certificate for the HTTPS backend
+      ansible.builtin.command: >-
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=whoami-tls
+        -keyout /srv/whoami-tls/key.pem -out /srv/whoami-tls/cert.pem
+      args:
+        creates: /srv/whoami-tls/cert.pem
+
+    - name: Let the backend read its key
+      ansible.builtin.file:
+        path: /srv/whoami-tls/key.pem
+        mode: "0644"
+
+    # Each answers with the request it got, headers included.
+    - name: Start the backends
+      ansible.builtin.shell: |
+        set -e
+        docker inspect whoami >/dev/null 2>&1 || docker run --detach --name whoami --network monitoring \
+          --restart unless-stopped traefik/whoami:{{ molecule_whoami_version }}
+        docker inspect whoami-tls >/dev/null 2>&1 || docker run --detach --name whoami-tls --network tools \
+          --restart unless-stopped --volume /srv/whoami-tls:/certs:ro traefik/whoami:{{ molecule_whoami_version }} \
+          --port 443 --cert /certs/cert.pem --key /certs/key.pem
+      changed_when: true

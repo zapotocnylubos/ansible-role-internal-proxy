@@ -1,0 +1,215 @@
+---
+- name: Verify
+  hosts: proxy
+  become: true
+  gather_facts: false
+  vars:
+    # The client asks for a name at the proxy's address, from outside the host, and trusts Pebble's root alone.
+    verify_curl: >-
+      docker exec {{ molecule_client }} curl --silent --show-error --max-time 5 --cacert /pebble-root.pem
+  tasks:
+    - name: Give the client Pebble's root, which signs the certificates it issues
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        docker exec {{ molecule_client }} sh -c
+        'curl --silent --show-error --insecure https://{{ molecule_pebble_ip }}:15000/roots/0 > /pebble-root.pem'
+      changed_when: true
+
+    - name: Wait for the certificate, then the service answers over HTTPS by its name
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ verify_curl }} --resolve monitoring.internal.test:443:{{ molecule_proxy_ip }} https://monitoring.internal.test/
+      register: verify_https
+      until: verify_https.rc == 0
+      retries: 40
+      delay: 3
+      changed_when: false
+
+    - name: The backend got the request for its name, marked as HTTPS
+      ansible.builtin.assert:
+        that:
+          - "'Host: monitoring.internal.test' in verify_https.stdout"
+          - "'X-Forwarded-Proto: https' in verify_https.stdout"
+        quiet: true
+
+    - name: Read the certificate served
+      delegate_to: localhost
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        docker exec {{ molecule_client }} sh -c 'openssl s_client -connect {{ molecule_proxy_ip }}:443
+        -servername monitoring.internal.test </dev/null 2>/dev/null | openssl x509 -noout -ext subjectAltName'
+      args:
+        executable: /bin/bash
+      register: verify_san
+      changed_when: false
+
+    # One wildcard for every name: the names themselves never reach the certificate logs.
+    - name: It is the wildcard, and only the wildcard
+      ansible.builtin.assert:
+        that:
+          - verify_san.stdout_lines | map('trim') | select('match', '^DNS:') | list == ['DNS:*.internal.test']
+        quiet: true
+
+    - name: A backend with a self-signed certificate, not verified as asked
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ verify_curl }} --resolve secure.internal.test:443:{{ molecule_proxy_ip }} https://secure.internal.test/
+      register: verify_insecure
+      changed_when: false
+      failed_when: "'Host: secure.internal.test' not in verify_insecure.stdout"
+
+    - name: Plain HTTP redirects to the name over HTTPS, with no port
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        docker exec {{ molecule_client }} curl --silent --output /dev/null --write-out '%{http_code} %{redirect_url}'
+        --resolve monitoring.internal.test:80:{{ molecule_proxy_ip }} http://monitoring.internal.test/a?b=c
+      register: verify_redirect
+      changed_when: false
+      failed_when: verify_redirect.stdout != '301 https://monitoring.internal.test/a?b=c'
+
+    - name: Unknown names, and paths with encoded characters, are refused
+      delegate_to: localhost
+      ansible.builtin.shell: |
+        set -eo pipefail
+        printf '%s|' \
+          "$({{ verify_curl }} --output /dev/null --write-out '%{http_code}' \
+              --resolve other.internal.test:443:{{ molecule_proxy_ip }} https://other.internal.test/ --insecure)" \
+          "$({{ verify_curl }} --output /dev/null --write-out '%{http_code}' \
+              --resolve monitoring.internal.test:443:{{ molecule_proxy_ip }} 'https://monitoring.internal.test/a%2Fb')"
+      args:
+        executable: /bin/bash
+      register: verify_refused
+      changed_when: false
+      failed_when: verify_refused.stdout != '404|400|'
+
+    - name: Metrics on the host's loopback
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8406/metrics
+        return_content: true
+      register: verify_metrics
+      failed_when: verify_metrics.content | regex_findall('(?m)^traefik_') | length < 10
+
+    - name: Note when the proxy started
+      ansible.builtin.command: docker inspect --format '{{ '{{' }}.State.StartedAt{{ '}}' }}' internal-proxy-proxy-1
+      register: verify_started
+      changed_when: false
+
+    - name: Add a route
+      ansible.builtin.include_role:
+        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+      vars:
+        internal_proxy_routes:
+          - name: monitoring
+            backend: http://whoami:80
+          - name: secure
+            backend: https://whoami-tls:443
+            insecure: true
+          - name: extra
+            backend: http://whoami:80
+
+    - name: The new name answers, with the same certificate
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ verify_curl }} --resolve extra.internal.test:443:{{ molecule_proxy_ip }} https://extra.internal.test/
+      register: verify_extra
+      until: "verify_extra.rc == 0 and 'Host: extra.internal.test' in verify_extra.stdout"
+      retries: 10
+      delay: 2
+      changed_when: false
+
+    - name: Read when the proxy started, again
+      ansible.builtin.command: docker inspect --format '{{ '{{' }}.State.StartedAt{{ '}}' }}' internal-proxy-proxy-1
+      register: verify_started_again
+      changed_when: false
+
+    - name: A new route, without a restart
+      ansible.builtin.assert:
+        that:
+          - verify_started_again.stdout == verify_started.stdout
+        quiet: true
+
+    - name: A name that is not one label
+      block:
+        - name: Route a name that is not one label
+          ansible.builtin.include_role:
+            name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+          vars:
+            internal_proxy_routes:
+              - name: a.b
+                backend: http://whoami:80
+
+        - name: Not refused
+          ansible.builtin.set_fact:
+            verify_label_accepted: true
+      rescue:
+        - name: Refused by the checks
+          ansible.builtin.assert:
+            that:
+              - "'each route has a name' in ansible_failed_result.msg"
+            quiet: true
+
+    - name: No DNS provider
+      block:
+        - name: Leave out the DNS provider
+          ansible.builtin.include_role:
+            name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+          vars:
+            internal_proxy_acme_dns_provider: ""
+
+        - name: Not refused
+          ansible.builtin.set_fact:
+            verify_provider_accepted: true
+      rescue:
+        - name: Refused by the checks
+          ansible.builtin.assert:
+            that:
+              - "'internal_proxy_acme_dns_provider' in ansible_failed_result.msg"
+            quiet: true
+
+    - name: A network that does not exist
+      block:
+        - name: Join a network that does not exist
+          ansible.builtin.include_role:
+            name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+          vars:
+            internal_proxy_networks:
+              - name: absent
+
+        - name: Not refused
+          ansible.builtin.set_fact:
+            verify_absent_accepted: true
+      rescue:
+        - name: Refused before anything changed
+          ansible.builtin.assert:
+            that:
+              - "'Deploy the stacks they belong to first' in ansible_failed_result.msg"
+            quiet: true
+
+    - name: All refused
+      ansible.builtin.assert:
+        that:
+          - verify_label_accepted is not defined
+          - verify_provider_accepted is not defined
+          - verify_absent_accepted is not defined
+        quiet: true
+
+    - name: Back to the inventory's routes
+      ansible.builtin.include_role:
+        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+
+    - name: The route added is gone, the others served
+      delegate_to: localhost
+      ansible.builtin.shell: |
+        set -eo pipefail
+        printf '%s|' \
+          "$({{ verify_curl }} --output /dev/null --write-out '%{http_code}' \
+              --resolve extra.internal.test:443:{{ molecule_proxy_ip }} https://extra.internal.test/ --insecure)" \
+          "$({{ verify_curl }} --output /dev/null --write-out '%{http_code}' \
+              --resolve monitoring.internal.test:443:{{ molecule_proxy_ip }} https://monitoring.internal.test/)"
+      args:
+        executable: /bin/bash
+      register: verify_back
+      until: verify_back.stdout == '404|200|'
+      retries: 10
+      delay: 2
+      changed_when: false

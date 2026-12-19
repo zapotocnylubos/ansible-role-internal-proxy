@@ -1,0 +1,80 @@
+# {{ ansible_managed }}
+name: {{ _internal_proxy_project }}
+
+services:
+  # Serves each route's name over HTTPS, with one wildcard certificate from Let's Encrypt.
+  proxy:
+    image: traefik:{{ internal_proxy_version }}
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    networks:
+      default:
+        gw_priority: 100
+{% for network in internal_proxy_networks %}
+      {{ network.name }}: {}
+{% endfor %}
+    ports:
+      - {{ (internal_proxy_bind_address ~ ':') if internal_proxy_bind_address else '' }}{{ internal_proxy_https_port }}:{{ _internal_proxy_ports.websecure }}
+{% if internal_proxy_http_port | string | length > 0 %}
+      - {{ (internal_proxy_bind_address ~ ':') if internal_proxy_bind_address else '' }}{{ internal_proxy_http_port }}:{{ _internal_proxy_ports.web }}
+{% endif %}
+      - 127.0.0.1:{{ _internal_proxy_metrics_port }}:{{ _internal_proxy_ports.metrics }}
+    volumes:
+      - ./config:/etc/traefik:ro
+      - data:/data
+{% for volume in internal_proxy_volumes %}
+      - {{ volume }}:ro
+{% endfor %}
+{% if internal_proxy_secrets %}
+    secrets:
+{% for name in internal_proxy_secrets %}
+      - {{ name }}
+{% endfor %}
+{% endif %}
+{% if internal_proxy_environment %}
+    # A $ is written as $$, which Compose would otherwise substitute.
+    environment:
+{% for key, value in internal_proxy_environment.items() %}
+      {{ key }}: {{ value | string | replace('$', '$$') | to_json }}
+{% endfor %}
+{% endif %}
+    healthcheck:
+      test:
+        - CMD
+        - traefik
+        - healthcheck
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: {{ internal_proxy_memory_limit }}
+    logging:
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  data:
+
+networks:
+  default:
+    name: {{ _internal_proxy_project }}
+{% for network in internal_proxy_networks %}
+  {{ network.name }}:
+    external: true
+{% endfor %}
+{% if internal_proxy_secrets %}
+
+secrets:
+{% for name in internal_proxy_secrets %}
+  {{ name }}:
+    file: /etc/compose-app/{{ _internal_proxy_project }}/{{ name }}
+{% endfor %}
+{% endif %}

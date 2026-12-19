@@ -1,0 +1,17 @@
+---
+- name: Destroy
+  hosts: proxy
+  gather_facts: false
+  tasks:
+    - name: Remove the containers
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        docker rm --force --volumes {{ container_name }} {{ molecule_client }} {{ molecule_pebble }} {{ molecule_dns }}
+      changed_when: true
+      failed_when: false
+
+    - name: Remove the network
+      delegate_to: localhost
+      ansible.builtin.command: docker network rm {{ molecule_network }}
+      changed_when: true
+      failed_when: false

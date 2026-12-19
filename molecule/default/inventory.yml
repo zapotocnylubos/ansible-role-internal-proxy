@@ -1,0 +1,49 @@
+---
+all:
+  vars:
+    molecule_network: internal-proxy-test
+    molecule_subnet: 10.89.97.0/24
+    molecule_client: internal-proxy-test-client
+    molecule_client_ip: 10.89.97.20
+    molecule_proxy_ip: 10.89.97.10
+    molecule_pebble: internal-proxy-test-pebble
+    molecule_pebble_ip: 10.89.97.30
+    molecule_dns: internal-proxy-test-dns
+    molecule_dns_ip: 10.89.97.31
+    molecule_pebble_version: 2.10.3
+    molecule_whoami_version: v1.12.0
+  children:
+    hosts_under_test:
+      vars:
+        # On the group, not on all: the implicit localhost that delegated tasks run on must stay local.
+        ansible_connection: community.docker.docker
+        ansible_host: "{{ container_name }}"
+      hosts:
+        proxy:
+          container_name: internal-proxy-test-host
+          container_ip: 10.89.97.10
+          internal_proxy_domain: internal.test
+          internal_proxy_routes:
+            - name: monitoring
+              backend: http://whoami:80
+            # A backend with a self-signed certificate of its own.
+            - name: secure
+              backend: https://whoami-tls:443
+              insecure: true
+          internal_proxy_networks:
+            - name: monitoring
+            - name: tools
+          internal_proxy_acme_email: test@example.com
+          # Pebble by its address, as the proxy cannot resolve its name; its certificate is for the name pebble.
+          internal_proxy_acme_ca_server: https://10.89.97.30:14000/dir
+          internal_proxy_acme_dns_provider: exec
+          internal_proxy_acme_resolvers:
+            - 10.89.97.31:8053
+          # The DNS test server answers no SOA query, which the check needs to find the zone's own servers.
+          internal_proxy_acme_propagation_check: false
+          internal_proxy_volumes:
+            - /srv/acme-test:/acme-test
+          internal_proxy_environment:
+            EXEC_PATH: /acme-test/dns01.sh
+            LEGO_CA_CERTIFICATES: /acme-test/pebble.minica.pem
+            LEGO_CA_SERVER_NAME: pebble

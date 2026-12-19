@@ -1,0 +1,113 @@
+---
+- name: Check the domain, the routes and the certificates' settings
+  ansible.builtin.assert:
+    that:
+      - internal_proxy_domain is match(_internal_proxy_domain_pattern)
+      - internal_proxy_routes is not string
+      - internal_proxy_routes | rejectattr('name', 'defined') | list | length == 0
+      - internal_proxy_routes | rejectattr('backend', 'defined') | list | length == 0
+      - internal_proxy_routes | map(attribute='name') | map('string') | reject('match', _internal_proxy_label_pattern) | list | length == 0
+      - internal_proxy_routes | map(attribute='name') | unique | length == internal_proxy_routes | length
+      - internal_proxy_routes | map(attribute='backend') | map('string') | reject('match', _internal_proxy_backend_pattern) | list | length == 0
+      - internal_proxy_acme_email | length > 0
+      - internal_proxy_acme_dns_provider | length > 0
+      - internal_proxy_secrets is mapping
+      - internal_proxy_secrets.keys() | reject('match', _internal_proxy_secret_pattern) | list | length == 0
+      - internal_proxy_environment is mapping
+      - internal_proxy_volumes is not string
+    fail_msg: >-
+      internal_proxy_domain is a domain such as internal.example.com; each route has a name, one label under it
+      (lowercase letters, digits, dashes), given once, and a backend http:// or https:// URL; the certificates need
+      internal_proxy_acme_email and internal_proxy_acme_dns_provider; secrets are named with letters, digits and _.
+    quiet: true
+
+- name: Check the networks
+  ansible.builtin.assert:
+    that:
+      - internal_proxy_networks is not string
+      - internal_proxy_networks | rejectattr('name', 'defined') | list | length == 0
+      - internal_proxy_networks | map(attribute='name') | reject('match', '^[A-Za-z0-9][A-Za-z0-9_.-]*$') | list | length == 0
+      - internal_proxy_networks | map(attribute='name') | unique | length == internal_proxy_networks | length
+      - internal_proxy_networks | map(attribute='name') | intersect([_internal_proxy_project, 'default']) | length == 0
+    fail_msg: Each network has a name, given once, other than the proxy's own and default.
+    quiet: true
+
+# The backends' networks belong to their stacks, which must be deployed first.
+- name: Look for the backends' networks # noqa: command-instead-of-module
+  ansible.builtin.command: >-
+    docker network inspect --format '{{ '{{' }}.Name{{ '}}' }}'
+    {{ internal_proxy_networks | map(attribute='name') | map('quote') | join(' ') }}
+  register: internal_proxy_networks_found
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: internal_proxy_networks | length > 0
+
+- name: Refuse to start without them
+  ansible.builtin.assert:
+    that:
+      - internal_proxy_networks_found is skipped or internal_proxy_networks_found.rc == 0
+    fail_msg: >-
+      Some of {{ internal_proxy_networks | map(attribute='name') | join(', ') }} do not exist yet:
+      {{ internal_proxy_networks_found.stderr | default('') }}. Deploy the stacks they belong to first.
+    quiet: true
+
+# The stack's directory as compose_app keeps it.
+- name: Create the proxy's directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - path: "{{ _internal_proxy_dir }}"
+      mode: "0750"
+    - path: "{{ _internal_proxy_dir }}/config"
+      mode: "0755"
+    - path: "{{ _internal_proxy_dir }}/config/dynamic"
+      mode: "0755"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Write Traefik's settings
+  ansible.builtin.copy:
+    content: "{{ _internal_proxy_static | to_nice_yaml(indent=2, sort_keys=true) }}"
+    dest: "{{ _internal_proxy_dir }}/config/traefik.yml"
+    owner: root
+    group: root
+    mode: "0644"
+  register: internal_proxy_static_file
+
+# Traefik watches the directory, so a new route is served without a restart.
+- name: Write the routes
+  ansible.builtin.copy:
+    content: "{{ _internal_proxy_dynamic | to_nice_yaml(indent=2, sort_keys=true) }}"
+    dest: "{{ _internal_proxy_dir }}/config/dynamic/routes.yml"
+    owner: root
+    group: root
+    mode: "0644"
+
+# Resolved here: values handed to another role are evaluated there, where role_path would be its.
+- name: Render what the proxy is deployed with
+  ansible.builtin.set_fact:
+    internal_proxy_stack:
+      name: "{{ _internal_proxy_project }}"
+      compose: "{{ role_path }}/templates/compose.yml.j2"
+      dir: "{{ _internal_proxy_dir }}"
+      secrets: "{{ internal_proxy_secrets }}"
+      # The certificates, which are issued again if lost but count against Let's Encrypt's limits.
+      dump: >-
+        docker compose --project-name {{ _internal_proxy_project }} exec -T proxy
+        sh -c 'cat /data/acme.json 2>/dev/null || true'
+      wait_timeout: 120
+      # Traefik reads its own settings only at start; the routes it watches.
+      recreate: "{{ 'always' if internal_proxy_static_file is changed else 'auto' }}"
+  no_log: true
+
+- name: Deploy the proxy
+  ansible.builtin.include_role:
+    name: zapotocnylubos.compose_app
+    tasks_from: deploy
+  vars:
+    compose_app_stack: "{{ internal_proxy_stack }}"

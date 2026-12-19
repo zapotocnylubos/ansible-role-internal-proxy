@@ -1,0 +1,84 @@
+---
+_internal_proxy_project: internal-proxy
+_internal_proxy_dir: /srv/internal-proxy
+_internal_proxy_label_pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
+_internal_proxy_domain_pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$'
+_internal_proxy_backend_pattern: '^https?://[A-Za-z0-9._-]+(:[0-9]{1,5})?(/[^\s]*)?$'
+_internal_proxy_secret_pattern: '^[A-Za-z0-9_]+$'
+
+# Inside the container: unprivileged ports, published as internal_proxy_https_port and _http_port.
+_internal_proxy_ports:
+  websecure: 8443
+  web: 8080
+  ping: 8081
+  metrics: 8082
+# The metrics, on the host's loopback.
+_internal_proxy_metrics_port: 8406
+
+# On every entry point: a header whose name only aliases another (X_Auth_User for X-Auth-User) is dropped, since some
+# backends read it as the one Traefik manages; and a path whose encoded characters a backend could read differently
+# from Traefik is refused.
+_internal_proxy_entry_http:
+  aliasHeadersStrategy: delete
+  encodedCharacters:
+    allowEncodedSlash: false
+    allowEncodedBackSlash: false
+    allowEncodedNullCharacter: false
+    allowEncodedSemicolon: false
+    allowEncodedPercent: false
+    allowEncodedQuestionMark: false
+    allowEncodedHash: false
+
+# Traefik's own settings: read at start, so a change recreates the proxy.
+_internal_proxy_static: >-
+  {{ {
+    'global': {'checkNewVersion': false, 'sendAnonymousUsage': false},
+    'log': {'level': 'INFO'},
+    'accessLog': {},
+    'ping': {'entryPoint': 'ping'},
+    'metrics': {'prometheus': {'entryPoint': 'metrics'}},
+    'entryPoints': {
+      'websecure': {
+        'address': ':' ~ _internal_proxy_ports.websecure,
+        'http': _internal_proxy_entry_http | combine(
+          {'tls': {'certResolver': 'acme', 'domains': [{'main': '*.' ~ internal_proxy_domain}]}})
+      },
+      'ping': {'address': ':' ~ _internal_proxy_ports.ping, 'http': _internal_proxy_entry_http},
+      'metrics': {'address': ':' ~ _internal_proxy_ports.metrics, 'http': _internal_proxy_entry_http}
+    } | combine(
+      {'web': {
+        'address': ':' ~ _internal_proxy_ports.web,
+        'http': _internal_proxy_entry_http | combine({'redirections': {'entryPoint': {
+          'to': ':' ~ internal_proxy_https_port, 'scheme': 'https', 'permanent': true}}})
+      }} if internal_proxy_http_port | string | length > 0 else {}
+    ),
+    'providers': {'file': {'directory': '/etc/traefik/dynamic', 'watch': true}},
+    'certificatesResolvers': {'acme': {'acme': {
+      'email': internal_proxy_acme_email,
+      'storage': '/data/acme.json',
+      'caServer': internal_proxy_acme_ca_server,
+      'dnsChallenge': {'provider': internal_proxy_acme_dns_provider}
+        | combine({'resolvers': internal_proxy_acme_resolvers} if internal_proxy_acme_resolvers else {})
+        | combine({} if internal_proxy_acme_propagation_check | bool else {'propagation': {'disableChecks': true}})
+    }}}
+  } }}
+
+# The routes: watched by Traefik, so a change applies without a restart.
+_internal_proxy_dynamic: >-
+  {%- set routers = {} -%}
+  {%- set services = {} -%}
+  {%- set transports = {} -%}
+  {%- for route in internal_proxy_routes -%}
+  {%-   set service = {'loadBalancer': {'servers': [{'url': route.backend}]}} -%}
+  {%-   if route.insecure | default(false) | bool -%}
+  {%-     set _ = transports.update({route.name: {'insecureSkipVerify': true}}) -%}
+  {%-     set _ = service.loadBalancer.update({'serversTransport': route.name}) -%}
+  {%-   endif -%}
+  {%-   set _ = routers.update({route.name: {
+          'rule': 'Host(`' ~ route.name ~ '.' ~ internal_proxy_domain ~ '`)',
+          'entryPoints': ['websecure'],
+          'service': route.name}}) -%}
+  {%-   set _ = services.update({route.name: service}) -%}
+  {%- endfor -%}
+  {{ {'http': {'routers': routers, 'services': services}
+      | combine({'serversTransports': transports} if transports else {})} }}

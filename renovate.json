@@ -1,0 +1,96 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    ":semanticCommits",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "labels": [
+    "dependencies"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Traefik's image",
+      "managerFilePatterns": [
+        "/^defaults/main\\.yml$/",
+        "/^meta/argument_specs\\.yml$/"
+      ],
+      "matchStrings": [
+        "internal_proxy_version: (?<currentValue>[0-9.]+)",
+        "default: (?<currentValue>[0-9.]+)\\n\\s+description: Traefik's exact version"
+      ],
+      "depNameTemplate": "traefik",
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "The test's images: Pebble and its DNS test server, and the stub backend",
+      "managerFilePatterns": [
+        "/^molecule/default/inventory\\.yml$/"
+      ],
+      "matchStrings": [
+        "molecule_pebble_version: (?<currentValue>[0-9.]+)"
+      ],
+      "depNameTemplate": "ghcr.io/letsencrypt/pebble",
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "The stub backend",
+      "managerFilePatterns": [
+        "/^molecule/default/inventory\\.yml$/"
+      ],
+      "matchStrings": [
+        "molecule_whoami_version: (?<currentValue>v[0-9.]+)"
+      ],
+      "depNameTemplate": "traefik/whoami",
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "The release the README tells people to install",
+      "managerFilePatterns": [
+        "/^README\\.md$/"
+      ],
+      "matchStrings": [
+        "src: git\\+https://github\\.com/zapotocnylubos/ansible-role-internal-proxy\\.git\\n\\s+version: (?<currentValue>v[0-9.]+)"
+      ],
+      "depNameTemplate": "zapotocnylubos/ansible-role-internal-proxy",
+      "datasourceTemplate": "github-tags"
+    },
+    {
+      "customType": "regex",
+      "description": "The roles the proxy and the tests use",
+      "managerFilePatterns": [
+        "/^requirements\\.yml$/",
+        "/^README\\.md$/"
+      ],
+      "matchStrings": [
+        "src: git\\+https://github\\.com/(?<depName>zapotocnylubos/ansible-role-(compose-app|docker))\\.git\\n\\s+version: (?<currentValue>v[0-9.]+)"
+      ],
+      "datasourceTemplate": "github-tags"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Traefik within its major version; the next is a decision, not an update",
+      "matchDepNames": [
+        "traefik"
+      ],
+      "allowedVersions": "<4"
+    },
+    {
+      "description": "The tools only lint and test; batch their updates weekly",
+      "matchManagers": [
+        "pip_requirements",
+        "pip-compile",
+        "github-actions"
+      ],
+      "groupName": "tooling",
+      "schedule": [
+        "before 6am on monday"
+      ]
+    }
+  ]
+}

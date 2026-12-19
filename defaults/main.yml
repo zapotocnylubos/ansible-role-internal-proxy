@@ -1,0 +1,46 @@
+---
+# The domain the services are named under. Each route is <name>.<domain>, and one wildcard certificate, *.<domain>,
+# covers them all, so the names never reach the public certificate logs.
+internal_proxy_domain: ""
+
+# The services, each a name under the domain and the URL the proxy reaches it at over one of internal_proxy_networks.
+#   - name: monitoring                # https://monitoring.<domain>
+#     backend: http://grafana:3000
+#   - name: router
+#     backend: https://10.0.0.1       # a backend with a certificate of its own
+#     insecure: true                  # that is self-signed: not verified
+internal_proxy_routes: []
+
+# The backends' Docker networks, which the proxy joins.
+#   - name: monitoring
+internal_proxy_networks: []
+
+# The address the ports are published on; empty: every address. Keep them to a VPN with the host's firewall.
+internal_proxy_bind_address: ""
+internal_proxy_https_port: 443
+# Plain HTTP only redirects to HTTPS; empty publishes nothing for it.
+internal_proxy_http_port: 80
+
+# Let's Encrypt, by the DNS-01 challenge: nothing from the internet has to reach the proxy.
+internal_proxy_acme_email: ""
+internal_proxy_acme_ca_server: https://acme-v02.api.letsencrypt.org/directory
+# A DNS provider of Traefik's, such as cloudflare; its credentials in internal_proxy_secrets and _environment.
+internal_proxy_acme_dns_provider: ""
+# The DNS servers asked whether the challenge's record is visible, host:port; empty: the system's.
+internal_proxy_acme_resolvers: []
+# Wait until the record is visible on the zone's own servers before asking for the certificate. Off only for a DNS
+# server that cannot answer for a zone, such as a test one.
+internal_proxy_acme_propagation_check: true
+
+# Secrets, each mounted at /run/secrets/<name> for a provider's *_FILE variable, and the proxy's environment:
+#   internal_proxy_secrets:
+#     cf_token: "{{ vault_cloudflare_dns_token }}"
+#   internal_proxy_environment:
+#     CF_DNS_API_TOKEN_FILE: /run/secrets/cf_token
+internal_proxy_secrets: {}
+internal_proxy_environment: {}
+# More read-only mounts, host_path:container_path, such as a private CA for internal_proxy_acme_ca_server.
+internal_proxy_volumes: []
+
+internal_proxy_version: 3.7.21
+internal_proxy_memory_limit: 256m
