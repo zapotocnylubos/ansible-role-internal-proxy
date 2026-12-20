@@ -207,7 +207,7 @@ The tests cover:
 - the certificates carried over from 1.0's volume, which is then removed;
 - Traefik as `nobody`, and both ports left unpublished;
 - a name that is not one label, a bad volume, a missing DNS provider and a network that does not exist, refused;
-- the metrics, idempotence, and check mode.
+- the metrics, check mode on a fresh host and on a converged one, and idempotence.
 
 ## License
 
