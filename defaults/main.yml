@@ -32,6 +32,10 @@ internal_proxy_acme_resolvers: []
 # Wait until the record is visible on the zone's own servers before asking for the certificate. Off only for a DNS
 # server that cannot answer for a zone, such as a test one.
 internal_proxy_acme_propagation_check: true
+# How long the CA's certificates last, in hours, which sets how long before their end Traefik renews them: 30 days
+# before at the default. Set it for a CA whose certificates last less than Let's Encrypt's 90 days, such as a private
+# one's of a day; never above what they really last, or they are renewed far more often than needed.
+internal_proxy_acme_certificates_duration: 2160
 
 # Secrets, each mounted at /run/secrets/<name> for a provider's *_FILE variable, and the proxy's environment:
 #   internal_proxy_secrets:

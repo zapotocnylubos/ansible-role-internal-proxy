@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.0 (2026-12-21)
+
+- `internal_proxy_acme_certificates_duration`, how long the CA's certificates last, in hours (default 2160, Let's
+  Encrypt's 90 days), so that certificates of a CA that issues shorter ones, such as a private one's of a day, are
+  renewed in time. The proxy is recreated once on upgrade, as its settings now carry the value.
+- README: the way back to 1.0 without issuing again, what to do when no certificate comes, what refusing encoded
+  characters in paths means for an application, that Tailscale clients before 1.104 on Windows and on Linux with
+  systemd-resolved resolve the Headscale recipe's names only with `override_local_dns`, and that behind the SNI
+  router plain HTTP is not answered.
+- Tests: renewal on its own, header aliases dropped, the SNI router's recipe end to end, the way back to 1.0 and the
+  upgrade from it with the real release, and the proxy's health at the end.
+
 ## 1.1.0 (2026-12-19)
 
 - Traefik runs as `nobody` instead of root. Its certificates move from the volume `internal-proxy_data` to

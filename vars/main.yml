@@ -69,6 +69,7 @@ _internal_proxy_static: >-
       'email': internal_proxy_acme_email,
       'storage': '/data/acme.json',
       'caServer': internal_proxy_acme_ca_server,
+      'certificatesDuration': internal_proxy_acme_certificates_duration | int,
       'dnsChallenge': {'provider': internal_proxy_acme_dns_provider}
         | combine({'resolvers': internal_proxy_acme_resolvers} if internal_proxy_acme_resolvers else {})
         | combine({} if internal_proxy_acme_propagation_check | bool else {'propagation': {'disableChecks': true}})

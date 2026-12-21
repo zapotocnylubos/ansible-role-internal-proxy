@@ -33,13 +33,25 @@
         -defaultIPv4 {{ molecule_proxy_ip }} -http01 "" -https01 "" -tlsalpn01 ""
       changed_when: true
 
-    - name: Start Pebble
+    # One profile each, as Pebble picks one at random for an order that names none: 90 days, as Let's Encrypt's, and
+    # 21 minutes for the renewal test.
+    - name: Start the Pebbles
       delegate_to: localhost
       ansible.builtin.command: >-
-        docker run --detach --name {{ molecule_pebble }} --network {{ molecule_network }} --ip {{ molecule_pebble_ip }}
+        docker run --detach --name {{ item.name }} --network {{ molecule_network }} --ip {{ item.ip }}
         --env PEBBLE_VA_NOSLEEP=1
-        ghcr.io/letsencrypt/pebble:{{ molecule_pebble_version }} -dnsserver {{ molecule_dns_ip }}:8053
+        --volume {{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}/{{ item.config }}:/pebble.json:ro
+        ghcr.io/letsencrypt/pebble:{{ molecule_pebble_version }} -config /pebble.json -dnsserver {{ molecule_dns_ip }}:8053
       changed_when: true
+      loop:
+        - name: "{{ molecule_pebble }}"
+          ip: "{{ molecule_pebble_ip }}"
+          config: pebble.json
+        - name: "{{ molecule_pebble_short }}"
+          ip: "{{ molecule_pebble_short_ip }}"
+          config: pebble-short.json
+      loop_control:
+        label: "{{ item.name }}"
 
     # Outside the host, as a device on the VPN is: it reaches the proxy only through the published ports.
     - name: Start the client

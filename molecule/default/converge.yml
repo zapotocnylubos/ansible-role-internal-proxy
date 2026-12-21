@@ -1,4 +1,5 @@
 ---
+# molecule_role names another copy of the role, such as an earlier release, for the way back and the upgrade.
 - name: Converge
   hosts: proxy
   become: true
@@ -6,4 +7,4 @@
   tasks:
     - name: Apply the role
       ansible.builtin.include_role:
-        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+        name: "{{ molecule_role | default(lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY')) }}"

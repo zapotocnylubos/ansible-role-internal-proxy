@@ -7,6 +7,20 @@
     # The client asks for a name at the proxy's address, from outside the host, and trusts Pebble's root alone.
     verify_curl: >-
       docker exec {{ molecule_client }} curl --silent --show-error --max-time 5 --cacert /pebble-root.pem
+    # The serial of the certificate the client gets for the name.
+    verify_serial: >-
+      docker exec {{ molecule_client }} sh -c 'openssl s_client -connect {{ molecule_proxy_ip }}:443
+      -servername monitoring.internal.test </dev/null 2>/dev/null | openssl x509 -noout -serial'
+    # The status of a request for the name, trusting only the short-lived Pebble's root.
+    verify_short_curl: >-
+      docker exec {{ molecule_client }} curl --silent --show-error --max-time 5 --cacert /pebble-short-root.pem
+      --output /dev/null --write-out '%{http_code}'
+      --resolve monitoring.internal.test:443:{{ molecule_proxy_ip }} https://monitoring.internal.test/
+    # An earlier release, for the way back and the upgrade, applied by a run of its own.
+    verify_release: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/internal-proxy-1.0.0"
+    verify_scenario: "{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}"
+    verify_playbook: >-
+      {{ ansible_playbook_python | dirname }}/ansible-playbook --inventory {{ verify_scenario }}/inventory.yml {{ verify_scenario }}/converge.yml
   tasks:
     - name: Give the client Pebble's root, which signs the certificates it issues
       delegate_to: localhost
@@ -30,6 +44,24 @@
         that:
           - "'Host: monitoring.internal.test' in verify_https.stdout"
           - "'X-Forwarded-Proto: https' in verify_https.stdout"
+        quiet: true
+
+    # Some backends read X_Auth_User as X-Auth-User, a header a proxy in front of them may set or check.
+    - name: Send a header that only aliases another, and one that does not
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ verify_curl }} --resolve monitoring.internal.test:443:{{ molecule_proxy_ip }}
+        --header 'X_Auth_User: admin' --header 'X-Test: kept' https://monitoring.internal.test/
+      register: verify_alias
+      changed_when: false
+
+    - name: The alias is dropped, the other passed on
+      ansible.builtin.assert:
+        that:
+          - "'X-Test: kept' in verify_alias.stdout"
+          - "'auth_user' not in verify_alias.stdout | lower"
+          - "'auth-user' not in verify_alias.stdout | lower"
+        fail_msg: "{{ verify_alias.stdout }}"
         quiet: true
 
     - name: Read the certificate served
@@ -67,7 +99,7 @@
       changed_when: false
       failed_when: verify_redirect.stdout != '301 https://monitoring.internal.test/a?b=c'
 
-    - name: Unknown names, and paths with encoded characters, are refused
+    - name: Unknown names, and paths with encoded characters, are refused; not the query
       delegate_to: localhost
       ansible.builtin.shell: |
         set -eo pipefail
@@ -75,12 +107,14 @@
           "$({{ verify_curl }} --output /dev/null --write-out '%{http_code}' \
               --resolve other.internal.test:443:{{ molecule_proxy_ip }} https://other.internal.test/ --insecure)" \
           "$({{ verify_curl }} --output /dev/null --write-out '%{http_code}' \
-              --resolve monitoring.internal.test:443:{{ molecule_proxy_ip }} 'https://monitoring.internal.test/a%2Fb')"
+              --resolve monitoring.internal.test:443:{{ molecule_proxy_ip }} 'https://monitoring.internal.test/a%2Fb')" \
+          "$({{ verify_curl }} --output /dev/null --write-out '%{http_code}' \
+              --resolve monitoring.internal.test:443:{{ molecule_proxy_ip }} 'https://monitoring.internal.test/a?b=%2F')"
       args:
         executable: /bin/bash
       register: verify_refused
       changed_when: false
-      failed_when: verify_refused.stdout != '404|400|'
+      failed_when: verify_refused.stdout != '404|400|200|'
 
     - name: Metrics on the host's loopback
       ansible.builtin.uri:
@@ -202,6 +236,45 @@
           - verify_ports.stdout_lines == ['8082/tcp -> 127.0.0.1:8406']
         quiet: true
 
+    # The README's recipe: the SNI router takes 443 and passes the names on to the proxy, undecrypted.
+    - name: Put the SNI router in front, as the recipe shows
+      ansible.builtin.include_role:
+        name: zapotocnylubos.sni_router
+      vars:
+        sni_router_routes:
+          - names:
+              - "*.internal.test"
+            backend: internal-proxy-proxy-1:8443
+        sni_router_networks:
+          - name: internal-proxy
+
+    - name: The name answers through the router, with the proxy's certificate
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ verify_curl }} --resolve monitoring.internal.test:443:{{ molecule_proxy_ip }} https://monitoring.internal.test/
+      register: verify_router
+      until: "verify_router.rc == 0 and 'Host: monitoring.internal.test' in verify_router.stdout"
+      retries: 15
+      delay: 2
+      changed_when: false
+
+    - name: Plain HTTP is not answered at all behind the router
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        docker exec {{ molecule_client }} curl --silent --max-time 5
+        --resolve monitoring.internal.test:80:{{ molecule_proxy_ip }} http://monitoring.internal.test/
+      register: verify_router_http
+      changed_when: false
+      failed_when: verify_router_http.rc != 7
+
+    - name: Remove the router, as compose_app would
+      ansible.builtin.shell: |
+        set -eu
+        docker compose --project-directory /srv/sni-router down
+        rm -f /srv/sni-router/compose.yml /srv/sni-router/.compose-app
+        rm -rf /etc/compose-app/sni-router
+      changed_when: true
+
     # The host reaches its containers' addresses on their networks directly.
     - name: Served on the proxy's network
       ansible.builtin.shell: |
@@ -273,6 +346,42 @@
               - "'internal_proxy_acme_dns_provider' in ansible_failed_result.msg"
             quiet: true
 
+    - name: A certificate duration of none
+      block:
+        - name: Give a duration of 0 hours
+          ansible.builtin.include_role:
+            name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+          vars:
+            internal_proxy_acme_certificates_duration: 0
+
+        - name: Not refused
+          ansible.builtin.set_fact:
+            verify_duration_zero_accepted: true
+      rescue:
+        - name: Refused, naming the variable
+          ansible.builtin.assert:
+            that:
+              - "'internal_proxy_acme_certificates_duration' in ansible_failed_result.msg"
+            quiet: true
+
+    - name: A certificate duration that is not a number
+      block:
+        - name: Give a duration of a word
+          ansible.builtin.include_role:
+            name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+          vars:
+            internal_proxy_acme_certificates_duration: a day
+
+        - name: Not refused
+          ansible.builtin.set_fact:
+            verify_duration_word_accepted: true
+      rescue:
+        - name: Refused, naming the variable
+          ansible.builtin.assert:
+            that:
+              - "'internal_proxy_acme_certificates_duration' in ansible_failed_result.msg"
+            quiet: true
+
     - name: A network that does not exist
       block:
         - name: Join a network that does not exist
@@ -298,6 +407,8 @@
           - verify_label_accepted is not defined
           - verify_volume_accepted is not defined
           - verify_provider_accepted is not defined
+          - verify_duration_zero_accepted is not defined
+          - verify_duration_word_accepted is not defined
           - verify_absent_accepted is not defined
         quiet: true
 
@@ -356,26 +467,94 @@
           - verify_rotated.stdout_lines[1] != verify_started_secret.stdout
         quiet: true
 
-    # As 1.0 left them: the certificates in the stack's volume data, none in the data directory.
-    - name: Put the certificates in a volume as 1.0 kept them
+    - name: Read the certificate served before the way back
+      delegate_to: localhost
+      ansible.builtin.command: "{{ verify_serial }}"
+      register: verify_serial_before
+      changed_when: false
+
+    - name: Fetch 1.0.0
+      delegate_to: localhost
+      become: false
+      ansible.builtin.git:
+        repo: https://github.com/zapotocnylubos/ansible-role-internal-proxy.git
+        dest: "{{ verify_release }}"
+        version: v1.0.0
+        depth: 1
+
+    # The README's way back: the certificates into the volume 1.0 reads, as root's, so it issues nothing again.
+    - name: Copy the certificates back, as the way back to 1.0 asks
       ansible.builtin.shell: |
         set -eu
         docker volume create --label com.docker.compose.project=internal-proxy \
-          --label com.docker.compose.volume=data internal-proxy_data >/dev/null
-        cp /srv/internal-proxy/data/acme.json "$(docker volume inspect --format '{{ '{{' }}.Mountpoint{{ '}}' }}' internal-proxy_data)/"
-        sha256sum < /srv/internal-proxy/data/acme.json
-        rm /srv/internal-proxy/data/acme.json
-      register: verify_old_sum
+          --label com.docker.compose.volume=data internal-proxy_data
+        install -m 600 -o root -g root /srv/internal-proxy/data/acme.json \
+          "$(docker volume inspect --format '{{ '{{' }}.Mountpoint{{ '}}' }}' internal-proxy_data)/acme.json"
       changed_when: true
 
-    - name: Upgrade from it
-      ansible.builtin.include_role:
-        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+    - name: Apply 1.0.0
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command: "{{ verify_playbook }} --extra-vars molecule_role={{ verify_release }}"
+      changed_when: true
 
-    - name: Read the certificates carried over, and the volumes left
+    - name: Read the volumes 1.0 uses
+      ansible.builtin.command: >-
+        docker inspect --format '{{ '{{' }}range .Mounts{{ '}}' }}{{ '{{' }}.Name{{ '}}' }} {{ '{{' }}end{{ '}}' }}'
+        internal-proxy-proxy-1
+      register: verify_old_mounts
+      changed_when: false
+
+    - name: The name answers under 1.0
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ verify_curl }} --resolve monitoring.internal.test:443:{{ molecule_proxy_ip }} https://monitoring.internal.test/
+      register: verify_old_served
+      until: verify_old_served.rc == 0
+      retries: 15
+      delay: 2
+      changed_when: false
+
+    - name: Read the certificate 1.0 serves
+      delegate_to: localhost
+      ansible.builtin.command: "{{ verify_serial }}"
+      register: verify_serial_old
+      changed_when: false
+
+    - name: 1.0 reads the volume, and serves the same certificate, none issued again
+      ansible.builtin.assert:
+        that:
+          - "'internal-proxy_data' in verify_old_mounts.stdout.split()"
+          - verify_serial_old.stdout == verify_serial_before.stdout
+        quiet: true
+
+    - name: Read the certificates in the volume
+      ansible.builtin.shell: >-
+        sha256sum < "$(docker volume inspect --format '{{ '{{' }}.Mountpoint{{ '}}' }}' internal-proxy_data)/acme.json"
+      register: verify_old_sum
+      changed_when: false
+
+    # The file this release left behind is stale while 1.0 runs: emptied, so the certificates the upgrade serves can
+    # only be the ones it carries over from the volume.
+    - name: Empty the certificates left in the data directory
+      ansible.builtin.copy:
+        content: "{}"
+        dest: /srv/internal-proxy/data/acme.json
+        owner: "65534"
+        group: "65534"
+        mode: "0600"
+
+    - name: Upgrade from 1.0 again
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command: "{{ verify_playbook }}"
+      changed_when: true
+
+    - name: Read the certificates carried over, the volumes left and the proxy's user
       ansible.builtin.shell: |
         sha256sum < /srv/internal-proxy/data/acme.json
         stat -c '%u %a' /srv/internal-proxy/data/acme.json
+        docker inspect --format '{{ '{{' }}.Config.User{{ '}}' }}' internal-proxy-proxy-1
         docker volume ls --quiet --filter name=internal-proxy_data
       register: verify_carried
       changed_when: false
@@ -385,11 +564,125 @@
         that:
           - verify_carried.stdout_lines[0] == verify_old_sum.stdout
           - verify_carried.stdout_lines[1] == '65534 600'
-          - verify_carried.stdout_lines | length == 2
+          - verify_carried.stdout_lines[2] == '65534:65534'
+          - verify_carried.stdout_lines | length == 3
+        fail_msg: "{{ verify_carried.stdout }}"
         quiet: true
 
     - name: Still served
       delegate_to: localhost
       ansible.builtin.command: >-
         {{ verify_curl }} --resolve monitoring.internal.test:443:{{ molecule_proxy_ip }} https://monitoring.internal.test/
+      register: verify_upgraded
+      until: verify_upgraded.rc == 0
+      retries: 15
+      delay: 2
       changed_when: false
+
+    - name: Read the certificate served after the upgrade
+      delegate_to: localhost
+      ansible.builtin.command: "{{ verify_serial }}"
+      register: verify_serial_upgraded
+      changed_when: false
+
+    - name: The same certificate
+      ansible.builtin.assert:
+        that:
+          - verify_serial_upgraded.stdout == verify_serial_before.stdout
+        quiet: true
+
+    # Renewal, watched: a second Pebble issues certificates of 21 minutes, and at a duration under a day Traefik renews
+    # 20 minutes before the end, checking every minute. The proxy starts with none, so the first is issued fresh and
+    # the next comes from the check alone, without a restart.
+    - name: Give the client the short-lived Pebble's root
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        docker exec {{ molecule_client }} sh -c
+        'curl --silent --show-error --insecure https://{{ molecule_pebble_short_ip }}:15000/roots/0 > /pebble-short-root.pem'
+      changed_when: true
+
+    - name: Stop the proxy and drop its certificates
+      ansible.builtin.shell: |
+        set -eu
+        docker compose --project-directory /srv/internal-proxy stop
+        rm /srv/internal-proxy/data/acme.json
+      changed_when: true
+
+    - name: Ask the short-lived Pebble, at a duration of an hour
+      ansible.builtin.include_role:
+        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+      vars:
+        internal_proxy_acme_ca_server: https://{{ molecule_pebble_short_ip }}:14000/dir
+        internal_proxy_acme_certificates_duration: 1
+
+    - name: Wait for its first certificate
+      delegate_to: localhost
+      ansible.builtin.command: "{{ verify_short_curl }}"
+      register: verify_short
+      until: verify_short.stdout == '200'
+      retries: 30
+      delay: 2
+      changed_when: false
+
+    - name: Read the first certificate
+      delegate_to: localhost
+      ansible.builtin.command: "{{ verify_serial }}"
+      register: verify_first
+      changed_when: false
+
+    - name: Read when the proxy started, with it
+      ansible.builtin.command: docker inspect --format '{{ '{{' }}.State.StartedAt{{ '}}' }}' internal-proxy-proxy-1
+      register: verify_started_short
+      changed_when: false
+
+    # Each look is a full request, verified against the short-lived Pebble's root: the name stays served throughout.
+    - name: Watch until a renewed certificate is served, the name answering all along
+      delegate_to: localhost
+      ansible.builtin.shell: |
+        set -o pipefail
+        for _ in $(seq 100); do
+          code=$({{ verify_short_curl }}) || code=failed
+          [ "$code" = 200 ] || { echo "not served: $code"; exit 1; }
+          serial=$({{ verify_serial }})
+          [ "$serial" = "{{ verify_first.stdout }}" ] || { echo "$serial"; exit 0; }
+          sleep 3
+        done
+        echo 'not renewed'; exit 1
+      args:
+        executable: /bin/bash
+      register: verify_renewed
+      changed_when: false
+
+    - name: Read when the proxy started, after the renewal
+      ansible.builtin.command: docker inspect --format '{{ '{{' }}.State.StartedAt{{ '}}' }}' internal-proxy-proxy-1
+      register: verify_started_renewed
+      changed_when: false
+
+    - name: Renewed on its own, without a restart
+      ansible.builtin.assert:
+        that:
+          - verify_renewed.stdout is match('^serial=')
+          - verify_started_renewed.stdout == verify_started_short.stdout
+        fail_msg: "{{ verify_renewed.stdout }}"
+        quiet: true
+
+    # Last, after everything above: the proxy kept healthy, never restarted by Docker nor killed for memory.
+    - name: Read the proxy's health and restarts
+      ansible.builtin.command: >-
+        docker inspect --format
+        '{{ '{{' }}json .State.Health.Log{{ '}}' }}|{{ '{{' }}.RestartCount{{ '}}' }}|{{ '{{' }}.State.OOMKilled{{ '}}' }}'
+        internal-proxy-proxy-1
+      register: verify_health
+      changed_when: false
+
+    - name: The last five health checks passed, with no restart and no kill for memory
+      vars:
+        verify_health_log: "{{ verify_health.stdout.split('|')[0] | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - verify_health_log | length >= 5
+          - verify_health_log[-5:] | map(attribute='ExitCode') | unique == [0]
+          - verify_health.stdout.split('|')[1] == '0'
+          - verify_health.stdout.split('|')[2] == 'false'
+        fail_msg: "{{ verify_health.stdout }}"
+        quiet: true

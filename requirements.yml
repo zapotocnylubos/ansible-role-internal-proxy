@@ -1,5 +1,6 @@
 ---
-# The proxy is deployed with compose_app, which uses community.docker. The tests install Docker with the docker role.
+# The proxy is deployed with compose_app, which uses community.docker. The tests install Docker with the docker role,
+# and put the SNI router in front of the proxy.
 collections:
   - name: community.docker
     version: 5.4.2
@@ -10,3 +11,6 @@ roles:
   - name: zapotocnylubos.docker
     src: git+https://github.com/zapotocnylubos/ansible-role-docker.git
     version: v1.0.1
+  - name: zapotocnylubos.sni_router
+    src: git+https://github.com/zapotocnylubos/ansible-role-sni-router.git
+    version: v1.1.1

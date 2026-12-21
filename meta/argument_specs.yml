@@ -54,6 +54,12 @@ argument_specs:
         type: bool
         default: true
         description: Wait until the record is visible on the zone's own servers; off only for a test DNS server.
+      internal_proxy_acme_certificates_duration:
+        type: int
+        default: 2160
+        description: >-
+          How long the CA's certificates last, in hours, which sets how long before their end Traefik renews them;
+          never above what they really last.
       internal_proxy_secrets:
         type: dict
         default: {}

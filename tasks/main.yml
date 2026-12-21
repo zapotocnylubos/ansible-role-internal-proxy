@@ -11,6 +11,7 @@
       - internal_proxy_routes | map(attribute='backend') | map('string') | reject('match', _internal_proxy_backend_pattern) | list | length == 0
       - internal_proxy_acme_email | length > 0
       - internal_proxy_acme_dns_provider | length > 0
+      - internal_proxy_acme_certificates_duration | string is match('^[1-9][0-9]*$')
       - internal_proxy_secrets is mapping
       - internal_proxy_secrets.keys() | reject('match', _internal_proxy_secret_pattern) | list | length == 0
       - internal_proxy_environment is mapping
@@ -21,7 +22,8 @@
     fail_msg: >-
       internal_proxy_domain is a domain such as internal.example.com; each route has a name, one label under it
       (lowercase letters, digits, dashes), given once, and a backend http:// or https:// URL; the certificates need
-      internal_proxy_acme_email and internal_proxy_acme_dns_provider; secrets are named with letters, digits and _;
+      internal_proxy_acme_email and internal_proxy_acme_dns_provider, and internal_proxy_acme_certificates_duration is
+      a whole number of hours; secrets are named with letters, digits and _;
       each volume is /host/path:/container/path, mounted read-only; a port is a number, or empty for none.
     quiet: true
 

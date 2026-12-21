@@ -6,7 +6,8 @@
     - name: Remove the containers
       delegate_to: localhost
       ansible.builtin.command: >-
-        docker rm --force --volumes {{ container_name }} {{ molecule_client }} {{ molecule_pebble }} {{ molecule_dns }}
+        docker rm --force --volumes {{ container_name }} {{ molecule_client }} {{ molecule_pebble }}
+        {{ molecule_pebble_short }} {{ molecule_dns }}
       changed_when: true
       failed_when: false
 
