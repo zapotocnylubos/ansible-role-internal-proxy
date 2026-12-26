@@ -7,10 +7,10 @@ collections:
 roles:
   - name: zapotocnylubos.compose_app
     src: git+https://github.com/zapotocnylubos/ansible-role-compose-app.git
-    version: v1.0.0
+    version: v1.0.3
   - name: zapotocnylubos.docker
     src: git+https://github.com/zapotocnylubos/ansible-role-docker.git
-    version: v1.0.1
+    version: v1.0.3
   - name: zapotocnylubos.sni_router
     src: git+https://github.com/zapotocnylubos/ansible-role-sni-router.git
     version: v1.1.1

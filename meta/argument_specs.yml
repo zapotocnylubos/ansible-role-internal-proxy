@@ -75,7 +75,7 @@ argument_specs:
         description: More read-only mounts, /host/path:/container/path.
       internal_proxy_version:
         type: str
-        default: 3.7.21
+        default: 3.7.23
         description: Traefik's exact version.
       internal_proxy_memory_limit:
         type: str

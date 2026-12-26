@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1 (2026-12-26)
+
+- Traefik 3.7.23, which fixes three vulnerabilities, in the Compress middleware, in TCP routers that terminate TLS and
+  in its provider for Kubernetes; the role uses none of them.
+- On upgrade, the proxy is recreated: its services are away for seconds. The certificates stay.
+
 ## 1.2.0 (2026-12-21)
 
 - `internal_proxy_acme_certificates_duration`, how long the CA's certificates last, in hours (default 2160, Let's

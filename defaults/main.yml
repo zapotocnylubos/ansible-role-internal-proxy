@@ -47,5 +47,5 @@ internal_proxy_environment: {}
 # More read-only mounts, /host/path:/container/path, such as a private CA for internal_proxy_acme_ca_server.
 internal_proxy_volumes: []
 
-internal_proxy_version: 3.7.21
+internal_proxy_version: 3.7.23
 internal_proxy_memory_limit: 256m

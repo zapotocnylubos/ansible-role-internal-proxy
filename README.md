@@ -41,10 +41,10 @@ networks of the stacks behind it and reaches them there by name, so they publish
 roles:
   - name: zapotocnylubos.internal_proxy
     src: git+https://github.com/zapotocnylubos/ansible-role-internal-proxy.git
-    version: v1.2.0
+    version: v1.2.1
   - name: zapotocnylubos.compose_app
     src: git+https://github.com/zapotocnylubos/ansible-role-compose-app.git
-    version: v1.0.0
+    version: v1.0.3
 collections:
   - name: community.docker
     version: 5.4.2
